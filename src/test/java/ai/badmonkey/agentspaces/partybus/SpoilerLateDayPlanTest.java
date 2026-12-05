@@ -18,10 +18,6 @@ package ai.badmonkey.agentspaces.partybus;
 import ai.badmonkey.agentspaces.api.space.Lease;
 import ai.badmonkey.agentspaces.api.space.Space;
 import ai.badmonkey.agentspaces.api.space.Template;
-import ai.badmonkey.agentspaces.measure.Measure;
-import ai.badmonkey.agentspaces.measure.Measurement;
-import ai.badmonkey.agentspaces.measure.Params;
-import ai.badmonkey.agentspaces.measure.Wait;
 import ai.badmonkey.agentspaces.partybus.domain.Itinerary;
 import ai.badmonkey.agentspaces.partybus.domain.Itinerary.DayPlan;
 import ai.badmonkey.agentspaces.partybus.domain.Itinerary.ScheduledActivity;
@@ -81,7 +77,7 @@ class SpoilerLateDayPlanTest {
             peers.add(planner);
             peers.add(spoiler);
             List<PartyBusFleet.Clerk> desk = PartyBusFleet.formBookingQuorum(clerks);
-            await("partybus.desk.leader", Params.none(), () -> desk.stream().allMatch(c -> c.raft().leader().isPresent()));
+            await("partybus.desk.leader", new Object[0], () -> desk.stream().allMatch(c -> c.raft().leader().isPresent()));
 
             // The honest winner of round 1 plans the day, and the keepers commit it: the negative control.
             ScheduledActivity won = activity("SIGHTS", "Alfama walk", 80, "sights-planner", 1);
@@ -132,7 +128,7 @@ class SpoilerLateDayPlanTest {
                                  int duplicates, int stale) {
         for (Peer peer : peers) {
             Space bookings = peer.space(PartyBusFleet.BOOKINGS);
-            await("partybus.dayplan.settled", Params.of("step", step, "peer", peer.name()), () -> {
+            await("partybus.dayplan.settled", new Object[] {"step", step, "peer", peer.name()}, () -> {
                 List<Space.Entry<DayPlan>> day = bookings.readAllEntries(DayPlan.template(TRIP), 50).stream()
                         .filter(e -> e.value().date().equals(DATE)).toList();
                 if (day.size() != 1) {
@@ -159,16 +155,15 @@ class SpoilerLateDayPlanTest {
                 .whereTag(Itinerary.DAY_TAG, eq(Itinerary.dayKey(TRIP, DATE))), 20);
     }
 
-    private static void await(String metric, Params params, java.util.function.BooleanSupplier condition) {
+    private static void await(String metric, Object[] params, java.util.function.BooleanSupplier condition) {
         await(metric, params, condition, () -> "");
     }
 
-    /** A measured wait: polls every 250 ms, as the fleet test's waits do, and fails at the ceiling. */
-    private static void await(String metric, Params params, java.util.function.BooleanSupplier condition,
+    /** A wait (measured under the measure profile): polls every 250 ms, as the fleet test's waits do, and fails at the ceiling. */
+    private static void await(String metric, Object[] params, java.util.function.BooleanSupplier condition,
                               java.util.function.Supplier<String> diagnostics) {
         // fm: (a) ceiling 60 s (policy; a fold that lost its keeper waits out the 30 s take lease)
-        Measurement m = Measure.await(metric, CEILING, condition,
-                Wait.with().params(params).poll(Duration.ofMillis(250)).diagnostics(diagnostics));
-        System.out.println("PARTYBUS-MEASURE " + metric + " " + params + " " + Math.round(m.value()) + " ms");
+        double ms = Waits.await(metric, params, CEILING, condition, diagnostics);
+        System.out.println("PARTYBUS-MEASURE " + metric + " " + Waits.paramsText(params) + " " + Math.round(ms) + " ms");
     }
 }

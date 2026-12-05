@@ -21,7 +21,7 @@
 
   <groupId>ai.badmonkey.agentspaces.partybus</groupId>
   <artifactId>agentspaces-partybus</artifactId>
-  <version>0.7.0-SNAPSHOT</version>
+  <version>0.8.0-SNAPSHOT</version>
   <name>AgentSpaces Party Bus :: Travel Fleet</name>
   <description>
     Party Bus takes the Embabel travel planner (Tripper) and rebuilds it as a
@@ -40,16 +40,16 @@
   <properties>
     <maven.compiler.release>21</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <agentspaces.version>0.7.0-SNAPSHOT</agentspaces.version>
+    <agentspaces.version>0.8.0-SNAPSHOT</agentspaces.version>
     <junit.version>5.13.4</junit.version>
     <assertj.version>3.27.7</assertj.version>
     <embabel-agent.version>1.5.2</embabel-agent.version>
-    <spring-boot.version>4.1.1</spring-boot.version>
+    <spring-boot.version>4.2.0</spring-boot.version>
     <partybus.main>ai.badmonkey.agentspaces.partybus.PartyBus</partybus.main>
-    <spring-ai.version>2.1.0-RC2</spring-ai.version>
+    <spring-ai.version>2.1.0</spring-ai.version>
     <!-- Jackson above the Boot/Spring AI managed versions; drop once they catch up. -->
-    <jackson.version>2.21.7</jackson.version>
-    <jackson3.version>3.1.7</jackson3.version>
+    <jackson.version>2.21.8</jackson.version>
+    <jackson3.version>3.1.8</jackson3.version>
   </properties>
 
   <dependencyManagement>
@@ -163,13 +163,6 @@
       <version>${assertj.version}</version>
       <scope>test</scope>
     </dependency>
-    <!-- Measured waits: each liveness wait records how long it took (srad/feature-measurements.md). -->
-    <dependency>
-      <groupId>ai.badmonkey.agentspaces</groupId>
-      <artifactId>agentspaces-test-measure</artifactId>
-      <version>${agentspaces.version}</version>
-      <scope>test</scope>
-    </dependency>
   </dependencies>
 
   <build>
@@ -225,6 +218,40 @@
   </build>
 
   <profiles>
+    <!-- Measured tests (srad/feature-measurements.md): only where the workspace's measurements store sits
+         beside this repository does agentspaces-test-measure join the test classpath, with
+         src/test-measure/java, whose MeasuredRecorder records each liveness wait (Waits finds it by name).
+         A clone elsewhere builds without the helper: Waits polls the same way and records nothing.
+         -Pmeasure turns it on anywhere. -->
+    <profile>
+      <id>measure</id>
+      <activation><file><exists>${project.basedir}/../measurements/fm.json</exists></file></activation>
+      <dependencies>
+        <dependency>
+          <groupId>ai.badmonkey.agentspaces</groupId>
+          <artifactId>agentspaces-test-measure</artifactId>
+          <version>${agentspaces.version}</version>
+          <scope>test</scope>
+        </dependency>
+      </dependencies>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.codehaus.mojo</groupId>
+            <artifactId>build-helper-maven-plugin</artifactId>
+            <version>3.4.0</version>
+            <executions>
+              <execution>
+                <id>measured-waits</id>
+                <phase>generate-test-sources</phase>
+                <goals><goal>add-test-source</goal></goals>
+                <configuration><sources><source>src/test-measure/java</source></sources></configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
     <!--
       The embabel profile compiles src/embabel/java against the real Embabel
       agent framework, exactly as Tripper does, and needs Maven Central. It
