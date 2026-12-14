@@ -27,12 +27,17 @@ import ai.badmonkey.agentspaces.partybus.domain.Simulation.EventKind;
 import ai.badmonkey.agentspaces.partybus.domain.Simulation.TripDay;
 import ai.badmonkey.agentspaces.partybus.domain.Simulation.TripEvent;
 import ai.badmonkey.agentspaces.partybus.domain.Trip.TravelBrief;
+import ai.badmonkey.agentspaces.partybus.domain.Trip.Traveler;
+import ai.badmonkey.agentspaces.partybus.domain.Trip.Travelers;
 
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.OptionalDouble;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 
 import static ai.badmonkey.agentspaces.api.space.Matchers.eq;
@@ -43,6 +48,13 @@ import static ai.badmonkey.agentspaces.api.space.Matchers.eq;
  * and between days reads the party's energy from the push-sum aggregate to
  * set the next day's pace. When the pace turns to {@code REST} the simulator
  * re-auctions the day, and the rest planner's collapsing bid wins it.
+ *
+ * <p>The energy is read once the fleet knows it, not at a fixed time: every
+ * traveler's report for the day is in (each traveler joins the day's epoch
+ * before it reports), and this peer's estimate has settled. Push-sum mixes a
+ * round a second, so an estimate read at a fixed point after the day began is
+ * the mean of whichever travelers' shares had reached this peer by then, and a
+ * tired party could read as a fresh one.
  *
  * <p>The simulator never calls an agent. Everything it does is a write into
  * the {@code trip} or {@code slots} space, and everything the fleet does about
@@ -78,6 +90,11 @@ public final class VacationSimulator {
                 new Scene(5, EventKind.CALM, "Sun, a rooftop, and nothing on fire.", 1),
                 new Scene(6, EventKind.LOST_PASSPORT, "Priya's passport is in a taxi. Somewhere.", 4));
     }
+
+    /** How still the party's energy estimate holds before the simulator reads it: three rounds within 1%. */
+    static final PushSumAggregate.Settle ENERGY_SETTLED = PushSumAggregate.Settle.after(3, 0.01);
+    /** The liveness ceiling on the wait for a day's energy: the reports, then the settled estimate. */
+    static final Duration ENERGY_WAIT = Duration.ofSeconds(60);
 
     private final Space trip;
     private final Space slots;
@@ -144,13 +161,7 @@ public final class VacationSimulator {
                     Lease.of(Duration.ofHours(12)));
             Thread.sleep(dayLength.toMillis());
 
-            OptionalDouble energy = aggregate.estimate(Itinerary.energyEpoch(brief.tripId(), date));
-            if (energy.isEmpty()) {
-                // No share reached this peer yet: the reports in the space are the fallback.
-                energy = trip.readAll(Template.of(EnergyReport.class)
-                                .where("tripId", eq(brief.tripId())).where("date", eq(date)), 20)
-                        .stream().mapToInt(EnergyReport::energy).average();
-            }
+            OptionalDouble energy = partyEnergy(brief.tripId(), date);
             DayPlan plan = DayPlan.current(bookings, brief.tripId(), date).orElse(null);
             story.add(new Narration(date, pace, energy, event, plan));
             narrator.accept(story.get(story.size() - 1));
@@ -162,6 +173,46 @@ public final class VacationSimulator {
             pace = next;
         }
         return story;
+    }
+
+    /**
+     * The party's energy on a day, once the fleet knows it: waits for every traveler's report for the day, then for
+     * this peer's estimate of the day's epoch to settle, within {@link #ENERGY_WAIT}. Past the ceiling it takes the
+     * estimate as it stands, and with no estimate at all the reports in the space.
+     */
+    private OptionalDouble partyEnergy(String tripId, String date) throws InterruptedException {
+        long deadline = System.nanoTime() + ENERGY_WAIT.toNanos();
+        Template<EnergyReport> reports = Template.of(EnergyReport.class)
+                .where("tripId", eq(tripId)).where("date", eq(date));
+        for (String traveler : travelers(tripId)) {
+            trip.read(reports.where("traveler", eq(traveler)), remaining(deadline));
+        }
+        String epoch = Itinerary.energyEpoch(tripId, date);
+        CompletableFuture<Double> settled = new CompletableFuture<>();
+        try (AutoCloseable watch = aggregate.onEstimate(epoch::equals, ENERGY_SETTLED,
+                estimate -> settled.complete(estimate.value()))) {
+            return OptionalDouble.of(settled.get(remaining(deadline).toMillis(), TimeUnit.MILLISECONDS));
+        } catch (TimeoutException late) {
+            OptionalDouble now = aggregate.estimate(epoch);
+            return now.isPresent() ? now
+                    : trip.readAll(reports, 20).stream().mapToInt(EnergyReport::energy).average();
+        } catch (InterruptedException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("reading the party's energy on " + date, e);
+        }
+    }
+
+    /** The names of the trip's travelers, or none when the party is not in the trip space. */
+    private List<String> travelers(String tripId) {
+        return trip.read(Template.of(Travelers.class).where("tripId", eq(tripId)))
+                .map(t -> t.travelers().stream().map(Traveler::name).toList())
+                .orElse(List.of());
+    }
+
+    private static Duration remaining(long deadline) {
+        long left = deadline - System.nanoTime();
+        return Duration.ofNanos(Math.max(0, left));
     }
 
     private void reauction(TravelBrief brief, String date, String pace) {

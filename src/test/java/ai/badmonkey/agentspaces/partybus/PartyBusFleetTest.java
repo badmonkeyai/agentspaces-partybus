@@ -244,10 +244,14 @@ class PartyBusFleetTest {
             VacationSimulator simulator = new VacationSimulator(sim.space(PartyBusFleet.TRIP),
                     sim.space(PartyBusFleet.SLOTS), sim.space(PartyBusFleet.BOOKINGS), sim.aggregate(),
                     Duration.ofSeconds(4),
-                    day -> { });
+                    day -> System.out.println("PARTYBUS-WEEK " + day.date() + " pace " + day.pace() + " energy "
+                            + (day.energy().isPresent() ? Math.round(day.energy().getAsDouble()) : "none")
+                            + " plan " + (day.plan() == null ? "none" : day.plan().plan().kind() + "@" + day.plan().plan().round())));
             List<VacationSimulator.Narration> week = simulator.live(brief,
                     VacationSimulator.lisbonWeek());
             assertThat(week).hasSize(brief.days().size());
+            DayPlan.ofTrip(bookings, TRIP).forEach((date, d) -> System.out.println("PARTYBUS-WEEK " + date + " plans "
+                    + d.considered().stream().map(a -> a.kind() + "@" + a.round()).toList()));
 
             // The illness sent the hospital locator to the map.
             assertThat(Waits.await("partybus.week.hospital", () -> research.readAll(Template.of(HospitalList.class)
